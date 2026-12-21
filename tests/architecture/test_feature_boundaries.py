@@ -18,9 +18,16 @@ def imports(path):
 
 
 class FeatureBoundaryTests(unittest.TestCase):
-    def test_legacy_layer_trees_have_been_removed(self):
-        for layer in LEGACY:
-            self.assertFalse((ROOT / 'bot_app' / layer).exists(), layer)
+    def test_only_legacy_update_imports_remain(self):
+        base = ROOT / 'bot_app'
+        paths = {p.relative_to(base).as_posix(): p for layer in LEGACY
+                 for p in (base / layer).rglob('*.py')}
+        self.assertEqual(set(paths), {
+            'domain/updates.py', 'infrastructure/updates.py', 'presentation/api/server.py',
+        })
+        for path in paths.values():
+            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+                self.assertNotIsInstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef), path)
 
     def test_features_do_not_import_composition_or_legacy_layers(self):
         forbidden = tuple('bot_app.' + layer for layer in LEGACY) + ('bot_app.app',)

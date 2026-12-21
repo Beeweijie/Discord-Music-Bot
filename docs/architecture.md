@@ -36,9 +36,10 @@ scripts/                        supervisor, setup, tray launchers and release bu
 tests/                          grouped by feature and platform
 ```
 
-The former `application`, `domain`, `infrastructure` and `presentation` trees have been
-removed. No duplicate implementation or compatibility layer tree remains. The small
-`bot_app.main` and `bot/*` entry points remain for installed launchers and callers.
+The v1.3.0 updater checks three legacy paths during installation. The modules
+`domain/updates.py`, `infrastructure/updates.py` and `presentation/api/server.py` under
+`bot_app` re-export the current implementations. Keep them in the release manifest.
+The small `bot_app.main` and `bot/*` entry points remain for installed launchers and callers.
 
 ## Dependencies
 

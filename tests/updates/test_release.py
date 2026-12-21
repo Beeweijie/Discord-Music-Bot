@@ -1,6 +1,8 @@
 """Verify that releases contain the application and exclude local state."""
 import importlib.util
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -24,8 +26,10 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(metadata["version"], "v1.0.0")
                 self.assertEqual(metadata["update_schema"], 1)
                 self.assertEqual(set(metadata["files"]), names)
-                self.assertFalse(any(name.startswith(("bot_app/application/", "bot_app/domain/",
-                    "bot_app/infrastructure/", "bot_app/presentation/")) for name in names))
+                # The v1.3.0 updater checks these literal paths before it can install new code.
+                self.assertTrue({"main.py", "requirements.txt", "version.json", "scripts/run_bot.py",
+                                 "bot_app/main.py", "bot_app/infrastructure/updates.py",
+                                 "bot_app/domain/updates.py"} <= names)
                 for required in ("install.bat", "start.bat", ".env.example", "main.py",
                                  "bot_app/host/web/shell/index.html", "scripts/setup_windows.ps1"):
                     self.assertIn(required, names)
@@ -40,3 +44,14 @@ class ReleaseTests(unittest.TestCase):
             installed = extract_release(archive, destination, "v1.0.0")
             self.assertIn("bot_app/features/updates/engine.py", installed)
             self.assertIn("bot_app/host/web/server.py", installed)
+            # Run the old updater's import check against the extracted ZIP, outside the checkout.
+            probe = ("import bot_app.main; import bot_app.infrastructure.updates; "
+                     "import scripts.run_bot; import bot_app.presentation.api.server; "
+                     "from bot_app.domain.updates import UpdateError; "
+                     "from bot_app.features.updates.engine import GitHubUpdater; "
+                     "assert bot_app.infrastructure.updates.GitHubUpdater is GitHubUpdater")
+            if sys.platform == "win32":
+                probe += "; import tkinter, pystray"
+            result = subprocess.run([sys.executable, "-E", "-c", probe], cwd=destination,
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
