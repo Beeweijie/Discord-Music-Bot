@@ -1,10 +1,11 @@
-"""Event-loop snapshots and explicit playback resumption after restart."""
+"""Short-lived playback checkpoints for unexpected voice or process loss."""
 import asyncio
 import logging
 import time
 from bot_app.shared.diagnostics import log_scope
 from bot_app.features.music.models import ChannelSession
 from bot_app.features.music.models import Song
+from bot_app.features.music.policies import QUEUE_RECOVERY_WINDOW_SECONDS
 from bot_app.features.music.library_rules import TRACK_FIELDS
 from bot_app.features.music.library_rules import validate_track
 from bot_app.features.music.library_rules import track_key
@@ -33,8 +34,33 @@ class RecoveryOperations:
         session.playing_since = time.monotonic()
         self._write_music_status(session)
 
+    def _expire_saved_queue(self, key):
+        """Discard a disconnected queue before a command can reuse it between checkpoints."""
+        session = self.sessions.get(key)
+        if not session or not session.restored or session.retiring:
+            return
+        if session.recovery_until is not None and time.time() < session.recovery_until:
+            return
+        session.stopped = True
+        session.queue.clear()
+        session.history.clear()
+        self.sessions.pop(key)
+        self._persist_session(session)
+        self.runtime.remove_music_session(key)
+
+    def _finish_rejoin(self, session):
+        # A voice handshake can finish after the deadline even if it started in time.
+        if session.recovery_until is None or time.time() >= session.recovery_until:
+            session.queue.clear()
+            session.history.clear()
+            session.loop_mode = "off"
+            session.sleep_until = None
+            session.sleeping = False
+        session.recovery_until = None
+        session.restored = False
+
     def _persist_session(self, session):
-        if self.queue_repository is None or self.closing or not session.guild_id:
+        if self.queue_repository is None or not session.guild_id:
             return
         key = self._session_status_key(session)
         owner = getattr(self, "sessions", {}).get(key)
@@ -44,6 +70,14 @@ class RecoveryOperations:
             if session.stopped:
                 self.queue_repository.delete(key)
                 return
+            if self.closing:
+                return
+            deadline = session.recovery_until
+            if deadline is None:
+                if not session.vc or not session.vc.is_connected():
+                    return
+                # A crash cannot record its own disconnect. Use the last live checkpoint.
+                deadline = time.time() + QUEUE_RECOVERY_WINDOW_SECONDS
             tracks = []
             current = session.current_song or session.preparing_song
             for song in ([current] if current else []) + session.queue:
@@ -52,7 +86,7 @@ class RecoveryOperations:
                 data = {field: getattr(song, field) for field in TRACK_FIELDS}
                 data["resume_at"] = self.position(session) if song is session.current_song else song.resume_at
                 tracks.append(data)
-            self.queue_repository.save(key, {"tracks": tracks, "volume": session.volume,
+            self.queue_repository.save(key, {"tracks": tracks, "recovery_until": deadline, "volume": session.volume,
                 "history": session.history[-100:], "sleep_until": session.sleep_until, "sleeping": session.sleeping,
                 "loop_mode": session.loop_mode, "channel_id": session.channel_id,
                 "text_channel_id": session.last_text_channel_id,
@@ -68,8 +102,16 @@ class RecoveryOperations:
         for key, data in sorted(snapshots.items(), key=lambda item: (-item[1].get("_saved_at", 0), item[0])):
             try:
                 guild = int(key.split(":")[0])
+                deadline = data.get("recovery_until")
+                # Older versions also saved normal exits, with no way to distinguish them.
+                if deadline is None:
+                    continue
+                now = time.time()
+                if type(deadline) not in (int, float) or not now < deadline <= now + QUEUE_RECOVERY_WINDOW_SECONDS:
+                    self.queue_repository.delete(key)
+                    continue
                 channel = data.get("channel_id")
-                session = ChannelSession(guild_id=guild, channel_id=channel, restored=True)
+                session = ChannelSession(guild_id=guild, channel_id=channel, restored=True, recovery_until=deadline)
                 volume = data.get("volume", 40)
                 if type(volume) is not int or not 0 <= volume <= 100 or data.get("loop_mode", "off") not in {"off", "one", "queue"}:
                     raise ValueError("Invalid player settings")
@@ -96,12 +138,13 @@ class RecoveryOperations:
                         raise ValueError("Invalid playback offset")
                     track.resume_at = offset
                     session.queue.append(track)
-                if session.queue or session.history:
+                if session.queue:
                     server_key = str(guild)
                     existing = self.sessions.get(server_key)
                     if existing is None:
                         self.sessions[server_key] = session
                     else:
+                        existing.recovery_until = min(existing.recovery_until, deadline)
                         seen = {track_key(song) for song in existing.queue}
                         for song in session.queue:
                             if track_key(song) not in seen:
@@ -110,7 +153,7 @@ class RecoveryOperations:
                         existing.history = (session.history + existing.history)[-100:]
                     if ":" in key:
                         migrated.add(server_key)
-            except (KeyError, ValueError, TypeError):
+            except (KeyError, ValueError, TypeError, OSError):
                 logger.exception("Invalid saved queue %s; file retained", key, extra={"guild_id": key.split(":")[0]})
         for key in migrated:
             self._persist_session(self.sessions[key])
@@ -124,7 +167,9 @@ class RecoveryOperations:
         self._remember_session_location(session, ctx, channel)
         session.last_text_channel_id = ctx.channel.id
         if await self._ensure_connected(ctx, channel, session):
-            session.restored = False
+            if not session.queue:
+                await ctx.send("The saved queue expired. Use /play to add music.")
+                return
             await ctx.send(f"Restoring {len(session.queue)} saved tracks.")
             # Do not hold the caller's control lock through media downloads.
             self._spawn(self.play_next(self._channel_key(channel)))
@@ -135,6 +180,9 @@ class RecoveryOperations:
             for session in list(self.sessions.values()):
                 with log_scope(session.guild_id, session.channel_id):
                     try:
+                        self._expire_saved_queue(self._session_status_key(session))
+                        if session.stopped:
+                            continue
                         await self._check_sleep(session)
                         if self.sessions.get(self._session_status_key(session)) is not session:
                             continue

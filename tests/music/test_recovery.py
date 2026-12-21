@@ -2,6 +2,7 @@ import asyncio
 import json
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -68,6 +69,9 @@ class RetryTests(unittest.TestCase):
 
 
 class PersistenceTests(unittest.TestCase):
+    def save_recoverable(self, repository, key, snapshot):
+        repository.save(key, dict(snapshot, recovery_until=time.time() + 600))
+
     def test_restart_restores_metadata_position_and_guild_isolation(self):
         with tempfile.TemporaryDirectory() as tmp:
             service = RecoveryOperations()
@@ -76,10 +80,10 @@ class PersistenceTests(unittest.TestCase):
             service._session_status_key = lambda s: str(s.guild_id)
             current = Song('https://www.youtube.com/watch?v=x', 'current', 3, 'user', True, duration=300)
             queued = Song('local', 'next', 4, 'other', False)
-            session = ChannelSession(guild_id=1, channel_id=2, current_song=current, queue=[queued], position_seconds=90,
+            session = ChannelSession(guild_id=1, channel_id=2, vc=Mock(), current_song=current, queue=[queued], position_seconds=90,
                                      volume=62, loop_mode='queue', panel_channel_id=6, panel_message_id=7)
             service._persist_session(session)
-            service._persist_session(ChannelSession(guild_id=8, channel_id=9, queue=[queued]))
+            service._persist_session(ChannelSession(guild_id=8, channel_id=9, vc=Mock(), queue=[queued]))
             service.sessions = {}
             service.restore_queues()
             restored = service.sessions['1']
@@ -94,6 +98,28 @@ class PersistenceTests(unittest.TestCase):
             service._persist_session(restored)
             self.assertEqual(service.queue_repository.load()['1']['tracks'], [])
             self.assertIn('8', service.queue_repository.load())
+
+    def test_restart_does_not_extend_expiry_or_recover_unmarked_queues(self):
+        from bot_app.features.music.library_rules import track_data
+        with tempfile.TemporaryDirectory() as tmp:
+            service = RecoveryOperations()
+            service.queue_repository = QueueRepository(tmp)
+            service.closing = False
+            service._session_status_key = lambda s: str(s.guild_id)
+            track = Song("song", "song", 1, "member", False)
+            service.queue_repository.save("8", {"tracks": [track_data(track)]})
+            with patch("time.time", return_value=1000) as clock:
+                service._persist_session(ChannelSession(guild_id=1, channel_id=2, vc=Mock(), queue=[track]))
+                clock.return_value = 1599
+                service.sessions = {}
+                service.restore_queues()
+                self.assertEqual(set(service.sessions), {"1"})
+                service._persist_session(service.sessions["1"])
+                clock.return_value = 1600
+                service.sessions = {}
+                service.restore_queues()
+                self.assertEqual(service.sessions, {})
+                self.assertEqual(service.queue_repository.load()["1"]["tracks"], [])
 
     def test_corrupt_snapshot_does_not_prevent_other_guild_restore(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -112,10 +138,10 @@ class PersistenceTests(unittest.TestCase):
             repository = QueueRepository(tmp)
             older = [Song(name, name, 1, 'user', False) for name in ('duplicate', 'older')]
             latest = [Song(name, name, 1, 'user', False) for name in ('current', 'duplicate')]
-            repository.save('1:2', {'tracks': [track_data(s) for s in older], 'volume': 20})
-            repository.save('1:5', {'tracks': [dict(track_data(s), resume_at=42 if i == 0 else 0)
+            self.save_recoverable(repository, '1:2', {'tracks': [track_data(s) for s in older], 'volume': 20})
+            self.save_recoverable(repository, '1:5', {'tracks': [dict(track_data(s), resume_at=42 if i == 0 else 0)
                                              for i, s in enumerate(latest)], 'volume': 65, 'loop_mode': 'queue'})
-            repository.save('8:9', {'tracks': [track_data(older[0])]})
+            self.save_recoverable(repository, '8:9', {'tracks': [track_data(older[0])]})
             os.utime(repository.path('1:2'), (100, 100))
             os.utime(repository.path('1:5'), (200, 200))
             service = RecoveryOperations()
@@ -145,7 +171,7 @@ class PersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repository = QueueRepository(tmp)
             for channel in (2, 3):
-                repository.save(f'1:{channel}', {'tracks': [track_data(Song(
+                self.save_recoverable(repository, f'1:{channel}', {'tracks': [track_data(Song(
                     f'{channel}-{i}', f'track {channel}-{i}', 1, 'user', False)) for i in range(600)]})
             service = RecoveryOperations()
             service.queue_repository = repository
@@ -168,7 +194,7 @@ class PersistenceTests(unittest.TestCase):
             repository.save('1', {'channel_id': 2, 'tracks': [track('already played'), track('remaining')]})
             os.utime(repository.path('1'), (200, 200))
             # Simulate rollback and subsequent old-version playback/checkpoints.
-            repository.save('1:2', {'tracks': [dict(track('remaining'), resume_at=73)], 'volume': 60})
+            self.save_recoverable(repository, '1:2', {'tracks': [dict(track('remaining'), resume_at=73)], 'volume': 60})
             os.utime(repository.path('1:2'), (300, 300))
             service = RecoveryOperations()
             service.queue_repository = repository
@@ -185,8 +211,8 @@ class PersistenceTests(unittest.TestCase):
         from bot_app.features.music.library_rules import track_data
         with tempfile.TemporaryDirectory() as tmp:
             repository = QueueRepository(tmp)
-            repository.save('1:2', {'tracks': [track_data(Song('good', 'good', 1, 'user', False))]})
-            repository.save('1:3', {'tracks': [{'title': 'broken'}]})
+            self.save_recoverable(repository, '1:2', {'tracks': [track_data(Song('good', 'good', 1, 'user', False))]})
+            self.save_recoverable(repository, '1:3', {'tracks': [{'title': 'broken'}]})
             service = RecoveryOperations()
             service.queue_repository = repository
             service.closing = False

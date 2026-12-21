@@ -158,7 +158,7 @@ class MyBot(commands.Bot):
                 return
             try:
                 channel = self.get_channel(result["channel_id"]) or await self.fetch_channel(result["channel_id"])
-                message = (f"Updated to {result.get('label',result['version'])} and restarted successfully. Use /resume to continue a saved queue."
+                message = (f"Updated to {result.get('label',result['version'])} and restarted successfully."
                            if result["success"] else "Update failed or was interrupted. The previous version was restored. See logs/update.log.")
                 await channel.send(message)
                 path.unlink(missing_ok=True)

@@ -20,10 +20,13 @@ class CommandsOperations:
         session.last_text_channel_id = ctx.channel.id
         session.stopped = False
 
+        resume = session.restored
         vc = await self._ensure_connected(ctx, channel, session, move=True)
         if not vc:
             return
 
+        if resume and session.queue:
+            self._spawn(self.play_next(self._channel_key(channel)))
         await ctx.send(f"✅ Connected to **{channel.name}**.")
 
 
@@ -158,6 +161,10 @@ class CommandsOperations:
         session.last_text_channel_id = ctx.channel.id
         session.stopped = False
 
+        # Resolve the recovery deadline before mixing new requests into the old queue.
+        if session.restored and not await self._ensure_connected(ctx, channel, session):
+            return
+
         if len(session.queue) >= self.settings_for(ctx.guild.id)['max_queue_size']:
             await ctx.send(f"Queue full (limit: {self.settings_for(ctx.guild.id)['max_queue_size']} tracks).")
             return
@@ -253,7 +260,7 @@ class CommandsOperations:
 
         self._pause_session(session)
         await self._refresh_now_playing_panel(session)
-        await ctx.send("⏸️ Paused. After 10 minutes, I will disconnect and save your queue.")
+        await ctx.send("⏸️ Paused. After 10 minutes, I will disconnect and clear the queue.")
 
 
     async def _resume_impl(self, ctx):

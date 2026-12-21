@@ -1,6 +1,6 @@
 # Feature-first architecture
 
-The stable application retains v1.3.0 music behavior. Features own their implementation;
+The stable application limits queue recovery to unexpected interruptions. Features own their implementation;
 `app` composes dependencies, `host` owns platform entry points, and `shared` holds small
 infrastructure primitives. This is a single Python process.
 
@@ -55,14 +55,14 @@ removed. No duplicate implementation or compatibility layer tree remains. The sm
 Discord commands, player buttons and local management controls reach one `PlaybackService`.
 Each guild owns one queue, player and voice connection. Mutations run on the bot event loop;
 bounded worker threads return metadata and download results. Generation checks reject late
-callbacks. Queue snapshots retain the v1.3.0 format and require explicit resume after restart.
+callbacks. Queue snapshots include a 10-minute recovery deadline for unexpected interruptions.
 
 Welcome events use screening, deduplication, server settings and permission-checked delivery.
 Discord owns poll votes and deadlines; local storage retains the creator for early closing.
 The tray and HTTP API share the management facade and acknowledged control messages.
 
 Updates resolve a trusted Release, branch or commit, verify the archive, prepare an isolated
-environment and checkpoint queues before a supervised restart. The supervisor journals code
+environment and clear playback queues before a supervised restart. The supervisor journals code
 replacement and restores the previous application/environment after a failed check, startup
 or readiness timeout. `.env`, configuration, assets, user data and the original environment
 remain outside replacement. Old layered release archives and new feature archives are both
@@ -76,7 +76,7 @@ for implementation ownership and operational checks.
 `codex/haiyang-voice` contains optional local 海洋 wake-word commands, ASR, spoken replies
 and v1.4 music extensions such as `playskip`. It retains this architecture and updater.
 The stable main branch does not load those features. v1.4.0 is retained as an abandoned
-prerelease for historical reference; v1.3.0 is the latest stable Release.
+prerelease for historical reference; v1.3.1 is the latest stable Release.
 
 Bot group chat, model clients, memory, persona growth, web browsing and their administration
 pages/commands have been removed from both active branches. Existing local data remains on disk.

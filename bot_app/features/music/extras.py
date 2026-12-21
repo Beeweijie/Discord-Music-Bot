@@ -87,7 +87,7 @@ class ExtrasOperations:
                 self._pause_session(session)
             self._write_music_status(session)
         await self._refresh_now_playing_panel(session)
-        await self._safe_send(self._get_text_channel(session), "💤 Sleep timer: paused with your queue saved. Use /resume to continue.")
+        await self._safe_send(self._get_text_channel(session), "💤 Sleep timer: paused. Use /resume before I disconnect and clear the queue.")
 
     async def _history_impl(self, ctx, page: int = 1):
         session = self._require_session(ctx)
@@ -171,6 +171,8 @@ class ExtrasOperations:
         session = self._get_session(channel)
         self._remember_session_location(session, ctx, channel)
         session.last_text_channel_id = ctx.channel.id
+        if session.restored and not await self._ensure_connected(ctx, channel, session):
+            return
         songs = [Song(**dict(item, requester_id=ctx.author.id, requester_name=str(ctx.author))) for item in tracks]
         async with session.queue_lock:
             remaining = max(0, self.settings_for(ctx.guild.id)["max_queue_size"] - len(session.queue))

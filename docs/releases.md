@@ -2,10 +2,9 @@
 
 ## Stable version and abandoned experiment
 
-v1.3.0 is the latest stable GitHub Release. Its original tag and downloadable assets are
-retained. `main` restores its music behavior while retaining feature-first organization
-and pinned branch/commit updates. The historical Release ZIP predates these source-only
-maintenance changes; install current main source to use the new updater and architecture.
+v1.3.1 is the latest stable GitHub Release. It includes time-limited queue recovery,
+feature-first organization and pinned branch/commit updates. The original v1.3.0
+tag and downloadable assets are retained.
 
 v1.4.0 is **abandoned / 废案**. Its tag, notes and assets remain available for reference,
 but the Release is marked as a prerelease and must not be selected by automatic stable
@@ -19,7 +18,7 @@ Use Python 3.13 and install `requirements.txt`. Run the complete suite:
 ```text
 python -m unittest discover -s tests -v
 python main.py --check
-python scripts/build_release.py v1.3.0
+python scripts/build_release.py v1.3.1
 ```
 
 `--check` validates local configuration and FFmpeg without logging in to Discord. Do not
@@ -42,9 +41,9 @@ configured repository. A prerelease or incomplete ZIP/checksum upload is rejecte
 
 Preparation verifies checksum/API digest, manifest, paths, size and file counts before
 installing dependencies in a separate environment. It does not stop the running bot until
-preparation succeeds. Queues are saved before the supervised restart. The candidate must
+preparation succeeds. Playback queues are cleared before the supervised restart. The candidate must
 pass configuration checks and become ready within 90 seconds; otherwise the previous code
-and environment are restored. Saved queues require `/resume` after restart.
+and environment are restored. Personal playlists and favorites survive the restart.
 
 The updater accepts old layer-based packages and current feature packages. It removes
 obsolete application files recorded by the prior manifest. `.env`, `config/`, `assets/`,
@@ -57,8 +56,8 @@ is repaired on the next normal launch using the standalone recovery helper.
 
 ## Pinned source updates
 
-Install current main source once if upgrading from the original v1.3.0 Release, whose
-updater understands Releases only. Then the owner can use:
+Upgrade from v1.3.0 to v1.3.1 with `!update` to enable pinned source updates.
+The owner can then use:
 
 ```text
 !update                              latest stable Release

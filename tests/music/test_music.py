@@ -1,6 +1,7 @@
 import asyncio
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,6 +15,7 @@ from bot_app.features.music.models import Song
 from bot_app.features.music.service import PlaybackService
 from bot_app.features.music.media.source import MediaSource
 from bot_app.features.music.storage.music_files import MusicFiles
+from bot_app.features.music.storage.queues import QueueRepository
 
 
 def song(name="song", remote=False):
@@ -215,6 +217,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.service.run_media = AsyncMock()
         self.service._continue_saved = AsyncMock()
         self.session.restored = True
+        self.session.recovery_until = time.time() + 600
         self.session.queue = [song("saved")]
         await self.service.dispatch("playtop", self.ctx, "   ")
         self.ctx.send.assert_awaited_with("Provide a song name or URL to add to the front of the queue.")
@@ -331,6 +334,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_play_resumes_restored_queue_without_adding_default_playlist(self):
         self.session.restored = True
+        self.session.recovery_until = time.time() + 600
         self.session.queue = [song("saved")]
         self.service._continue_saved = AsyncMock()
         self.service._queue_collection_input = AsyncMock()
@@ -703,6 +707,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
     async def test_disconnected_server_queue_can_resume_in_another_voice_channel(self):
         self.session.vc = None
         self.session.restored = True
+        self.session.recovery_until = time.time() + 600
         self.session.queue = [song("saved")]
         self.session.queue[0].resume_at = 73
         self.guild.voice_client = None
@@ -764,17 +769,17 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.sessions["1"].channel_id, 5)
 
     async def test_failed_voice_recovery_preserves_queue_and_frozen_position(self):
-        from bot_app.features.music.storage.queues import QueueRepository
         self.service.queue_repository = QueueRepository(Path(self.tmp.name) / "queues")
         self.session.current_song = song("current")
         self.session.position_seconds = 42
         self.session.queue = [song("next")]
         self.vc.is_connected.return_value = False
         self.vc.is_playing.return_value = False
-        with patch("bot_app.features.music.sessions.VOICE_RECOVERY_TIMEOUT_SECONDS", 0):
+        with patch("bot_app.features.music.sessions.VOICE_RECOVERY_TIMEOUT_SECONDS", 0), patch("time.time", return_value=1000) as clock:
             with self.assertLogs("bot_app.features.music.sessions", level="INFO") as logs:
                 await self.service.on_voice_state_update(self.bot.user,
                     SimpleNamespace(channel=self.channel), SimpleNamespace(channel=None))
+                clock.return_value = 1060
                 await self.session.voice_recovery_task
         parked = self.service.sessions["1"]
         self.assertTrue(parked.restored)
@@ -784,6 +789,69 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.service.queue_repository.load()["1"]["tracks"][0]["resume_at"], 42)
         self.assertTrue(any("timed out" in line for line in logs.output))
         self.assertTrue(any("Voice session ending" in line for line in logs.output))
+        self.assertEqual(parked.recovery_until, 1600)
+        with patch("time.time", return_value=1599):
+            self.service._write_music_status(parked)
+            self.assertEqual(self.service.queue_repository.load()["1"]["recovery_until"], 1600)
+            self.vc.is_connected.return_value = True
+            self.service.play_next = AsyncMock()
+            await self.service.dispatch("join", self.ctx)
+            await asyncio.sleep(0)
+            self.service.play_next.assert_awaited_once_with("1")
+            self.assertIsNone(parked.recovery_until)
+            self.assertEqual(parked.queue[0].resume_at, 42)
+
+    async def test_expired_queue_cannot_resume_from_dashboard_or_join(self):
+        self.service.queue_repository = QueueRepository(Path(self.tmp.name) / "queues")
+        self.session.vc = None
+        self.session.restored = True
+        self.session.recovery_until = 1600
+        self.session.queue = [song("old")]
+        self.service._persist_session(self.session)
+        with patch("time.time", return_value=1600):
+            with self.assertRaisesRegex(ValueError, "ended"):
+                await self.service.execute_control({"action": "resume", "session_id": "1"})
+            self.assertNotIn("1", self.service.sessions)
+            self.assertEqual(self.service.queue_repository.load()["1"]["tracks"], [])
+            await self.service.dispatch("join", self.ctx)
+            self.assertEqual(self.service.sessions["1"].queue, [])
+
+    async def test_rejoin_must_finish_inside_recovery_window(self):
+        self.session.vc = self.guild.voice_client = None
+        self.session.restored = True
+        self.session.recovery_until = 1600
+        self.session.queue = [song("old")]
+        self.service.play_next = AsyncMock()
+        with patch("time.time", return_value=1599) as clock:
+            async def connect(**kwargs):
+                clock.return_value = 1601
+                self.guild.voice_client = self.vc
+                return self.vc
+            self.channel.connect = connect
+            await self.service.dispatch("resume", self.ctx)
+            await asyncio.sleep(0)
+        self.service.play_next.assert_not_awaited()
+        self.assertEqual(self.session.queue, [])
+        self.assertFalse(self.session.restored)
+
+    async def test_late_rejoin_discards_only_previous_queue_when_requesting_new_song(self):
+        self.session.vc = self.guild.voice_client = None
+        self.session.restored = True
+        self.session.recovery_until = 1600
+        self.session.queue = [song("old")]
+        self.vc.is_playing.return_value = False
+        self.service.run_media = AsyncMock(return_value=song("new"))
+        self.service.play_next = AsyncMock()
+        self.service._start_predownload_task = Mock()
+        with patch("time.time", return_value=1599) as clock:
+            async def connect(**kwargs):
+                clock.return_value = 1601
+                self.guild.voice_client = self.vc
+                return self.vc
+            self.channel.connect = connect
+            await self.service.dispatch("play", self.ctx, "new")
+        self.assertEqual([s.title for s in self.session.queue], ["new"])
+        self.service.play_next.assert_awaited_once_with("1")
 
     async def test_stop_cancels_pending_recovery_and_does_not_restore_queue(self):
         self.session.current_song = song("current")
@@ -839,8 +907,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.session.playing_since)
         self.assertEqual(self.session.paused_since, 100)
 
-    async def test_paused_disconnect_after_ten_minutes_preserves_position(self):
-        from bot_app.features.music.storage.queues import QueueRepository
+    async def test_paused_disconnect_after_ten_minutes_clears_queue(self):
         self.service.queue_repository = QueueRepository(Path(self.tmp.name)/"queues")
         self.session.current_song = song("current")
         self.session.position_seconds = 73
@@ -848,18 +915,35 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.session.paused_since = 100
         self.vc.is_playing.return_value = False
         self.vc.is_paused.return_value = True
+        self.service._persist_session(self.session)
         with patch("bot_app.features.music.sessions.asyncio.sleep", new_callable=AsyncMock), patch("bot_app.features.music.sessions.time.monotonic", return_value=700):
             await self.service._idle_watch_loop("1")
-        parked = self.service.sessions["1"]
-        self.assertIsNot(parked, self.session)
-        self.assertTrue(parked.restored)
-        self.assertIsNone(parked.vc)
-        self.assertEqual([s.title for s in parked.queue], ["current", "next"])
-        self.assertEqual(parked.queue[0].resume_at, 73)
         self.vc.disconnect.assert_awaited_once()
-        self.assertEqual(self.service.queue_repository.load()["1"]["tracks"][0]["resume_at"], 73)
+        self.assertNotIn("1", self.service.sessions)
+        self.assertEqual(self.service.queue_repository.load()["1"]["tracks"], [])
+
+    async def test_empty_channel_timeout_clears_playing_and_waiting_tracks(self):
+        self.service.queue_repository = QueueRepository(Path(self.tmp.name) / "queues")
+        self.session.current_song = song("current")
+        self.session.queue = [song("next")]
+        self.session.empty_since = 100
+        self.channel.members = [SimpleNamespace(bot=True)]
         self.service._persist_session(self.session)
-        self.assertEqual(self.service.queue_repository.load()["1"]["tracks"][0]["resume_at"], 73)
+        with patch("asyncio.sleep", new_callable=AsyncMock), patch("time.monotonic", return_value=700):
+            await self.service._idle_watch_loop("1")
+        self.vc.disconnect.assert_awaited_once()
+        self.assertNotIn("1", self.service.sessions)
+        self.service.restore_queues()
+        self.assertEqual(self.service._get_session(self.channel).queue, [])
+        self.assertEqual(self.service.queue_repository.load()["1"]["tracks"], [])
+
+    async def test_clean_shutdown_removes_crash_checkpoint(self):
+        self.service.queue_repository = QueueRepository(Path(self.tmp.name) / "queues")
+        self.session.queue = [song("next")]
+        self.service._persist_session(self.session)
+        self.assertTrue(self.service.queue_repository.load()["1"]["tracks"])
+        await self.service.close()
+        self.assertEqual(self.service.queue_repository.load()["1"]["tracks"], [])
 
     async def test_pause_clock_resets_on_resume(self):
         with patch("bot_app.features.music.recovery.time.monotonic", return_value=10):
@@ -889,6 +973,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             await finish.wait()
         self.vc.disconnect = disconnect
         self.session.queue = [song("saved")]
+        self.session.recovery_until = time.time() + 600
         task = asyncio.create_task(self.service._dispose_session("1", preserve=True))
         await started.wait()
         try:
@@ -912,6 +997,7 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
     async def test_web_resume_of_saved_queue_connects_only_when_someone_is_present(self):
         self.session.vc = None
         self.session.restored = True
+        self.session.recovery_until = time.time() + 600
         self.session.queue = [song("saved")]
         self.bot.get_channel = lambda _: self.channel
         with self.assertRaisesRegex(ValueError, "Join the last"):

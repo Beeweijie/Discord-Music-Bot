@@ -51,6 +51,7 @@ class ChannelSession:
     generation: int = 0
     playback_id: int = 0
     restored: bool = False
+    recovery_until: Optional[float] = None
     position_seconds: float = 0
     playing_since: Optional[float] = None
     panel_lock: asyncio.Lock = field(default_factory=asyncio.Lock)

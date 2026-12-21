@@ -1,5 +1,5 @@
 {
-  "version": "v1.3.0",
+  "version": "v1.3.1",
   "update_schema": 1,
   "files": [
     ".env.example",
@@ -91,6 +91,7 @@
     "docs/architecture.md",
     "docs/music-maintenance.md",
     "docs/release-notes/v1.3.0.md",
+    "docs/release-notes/v1.3.1.md",
     "docs/release-notes/v1.4.0.md",
     "docs/releases.md",
     "install.bat",

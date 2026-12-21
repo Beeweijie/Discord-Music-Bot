@@ -12,7 +12,7 @@ from typing import List, Optional
 from bot_app.features.music.models import Song, ChannelSession
 from bot_app.features.music.policies import (
     CACHE_CLEANUP_INTERVAL_SECONDS, CACHE_DELETE_DELAY_SECONDS, IDLE_CHECK_INTERVAL_SECONDS,
-    VOICE_RECOVERY_TIMEOUT_SECONDS,
+    QUEUE_RECOVERY_WINDOW_SECONDS, VOICE_RECOVERY_TIMEOUT_SECONDS,
 )
 
 logger = logging.getLogger(__name__)
@@ -58,6 +58,7 @@ class SessionsOperations:
     def _get_session(self, channel: object, *, allow_move=False) -> ChannelSession:
         """Get the server player; only explicit Join may move a connected bot."""
         key = self._channel_key(channel)
+        self._expire_saved_queue(key)
         vc = channel.guild.voice_client
         if not allow_move and vc and vc.is_connected() and vc.channel and vc.channel.id != channel.id:
             raise ValueError("Join the bot's voice channel first, or use /join to move it here.")
@@ -76,7 +77,9 @@ class SessionsOperations:
         vc = ctx.guild.voice_client
         if vc and vc.is_connected() and vc.channel and vc.channel.id != channel.id:
             return None
-        return self.sessions.get(self._channel_key(channel))
+        key = self._channel_key(channel)
+        self._expire_saved_queue(key)
+        return self.sessions.get(key)
 
 
     def _cleanup_dead_vc(self, session: ChannelSession):
@@ -84,7 +87,7 @@ class SessionsOperations:
         if session.voice_recovery_task and not session.voice_recovery_task.done():
             return  # The SDK still owns this connection while reconnecting.
         if session.vc and not session.vc.is_connected():
-            session.vc = None
+            self._start_voice_recovery(self._session_status_key(session), session)
 
 
     def _get_text_channel(self, session: ChannelSession):
@@ -276,13 +279,18 @@ class SessionsOperations:
             if session and session.retiring:
                 return
             session = self._get_session(channel)
+            resume = session.restored
             if session.channel_id != channel.id:
                 session.empty_since = None
                 session.idle_since = None
             session.vc = vc
+            if resume:
+                self._finish_rejoin(session)
             self._touch_session(session, channel=channel)
             self._start_idle_task(self._channel_key(channel))
             self._write_music_status(session)
+            if resume and session.queue:
+                self._spawn(self.play_next(self._channel_key(channel)))
             await self._refresh_now_playing_panel(session)
 
 
@@ -291,6 +299,7 @@ class SessionsOperations:
             return
         if session.voice_recovery_task and not session.voice_recovery_task.done():
             return
+        session.recovery_until = time.time() + QUEUE_RECOVERY_WINDOW_SECONDS
         if session.current_song:
             session.position_seconds = self.position(session)
             session.playing_since = None
@@ -312,8 +321,12 @@ class SessionsOperations:
                 if self.sessions.get(channel_id) is not session or session.stopped:
                     return
                 vc = session.vc
+                if time.time() >= session.recovery_until:
+                    await self._auto_disconnect_session(channel_id, "Voice recovery expired. Queue cleared.")
+                    return
                 if (vc and vc.is_connected() and vc.channel and vc.channel.id == session.channel_id
                         and vc.guild.voice_client is vc):
+                    session.recovery_until = None
                     logger.info("Voice connection recovered after %.1fs", time.monotonic() - started)
                     if session.current_song and not (vc.is_playing() or vc.is_paused()):
                         # A failed handshake may have ended the old audio thread.
@@ -334,7 +347,7 @@ class SessionsOperations:
                     logger.warning("Voice recovery timed out after %ss; saving queue for /resume",
                         VOICE_RECOVERY_TIMEOUT_SECONDS)
                     await self._auto_disconnect_session(channel_id,
-                        "Voice connection was lost and did not recover. Queue saved; use /resume to continue.",
+                        "Voice connection lost. Use /resume within 10 minutes of the disconnect to continue.",
                         preserve=True)
                     return
         finally:
@@ -373,8 +386,7 @@ class SessionsOperations:
                     session.paused_since = now
                 if now - session.paused_since >= 600:
                     await self._auto_disconnect_session(channel_id,
-                        "Paused for 10 minutes. Disconnected with the queue saved. Use /resume to continue.",
-                        preserve=True)
+                        "Paused for 10 minutes. Disconnected and cleared the queue.")
                     return
             else:
                 session.paused_since = None
@@ -385,8 +397,7 @@ class SessionsOperations:
                 elif now - session.empty_since >= self.settings_for(session.guild_id)['idle_timeout_seconds']:
                     await self._auto_disconnect_session(
                         channel_id,
-                        "语音频道持续无人，已退出并保存队列。下次 /resume 可继续。",
-                        preserve=True,
+                        "语音频道持续无人，已退出并清空队列。",
                     )
                     return
             else:
@@ -402,7 +413,6 @@ class SessionsOperations:
                 await self._auto_disconnect_session(
                     channel_id,
                     "播放结束后持续空闲，已退出。",
-                    preserve=True,
                 )
                 return
 
@@ -426,6 +436,7 @@ class SessionsOperations:
         if not session or session.retiring:
             return
         session.retiring = True
+        preserve = bool(preserve and session.recovery_until and time.time() < session.recovery_until)
         logger.info("Voice session ending: %s | preserve=%s queued=%d track=%s position=%.1fs humans=%d",
             reason, preserve, len(session.queue), getattr(session.current_song or session.preparing_song, "title", None),
             self.position(session), self._human_voice_count(session))
@@ -435,7 +446,8 @@ class SessionsOperations:
                 guild_name=session.guild_name, channel_name=session.channel_name,
                 last_text_channel_id=session.last_text_channel_id, panel_channel_id=session.panel_channel_id,
                 panel_message_id=session.panel_message_id, volume=session.volume, loop_mode=session.loop_mode,
-                history=list(session.history), restored=True, sleep_until=session.sleep_until, sleeping=session.sleeping)
+                history=list(session.history), restored=True, recovery_until=session.recovery_until,
+                sleep_until=session.sleep_until, sleeping=session.sleeping)
             current = session.current_song or session.preparing_song
             parked.queue = [Song(**track_data(s)) for s in ([current] if current else []) + session.queue if not s.cancelled]
             if current and parked.queue:
@@ -475,7 +487,7 @@ class SessionsOperations:
                 self.sessions.pop(channel_id)
             self.runtime.remove_music_session(str(channel_id))
             await asyncio.gather(*(task for task in tasks if task and task is not asyncio.current_task()), return_exceptions=True)
-            if parked and (parked.queue or parked.history):
+            if parked and parked.queue and channel_id not in self.sessions and not self.closing:
                 self.sessions[channel_id] = parked
                 self._write_music_status(parked)
 

@@ -71,35 +71,31 @@ Back up `config/guilds`, `data/queues` and `data/library`. Atomic JSON writes ke
 the previous snapshot intact if a write fails. Corrupt files are retained and
 reported; do not silently replace a broken library with an empty one.
 
-Restart does not autojoin a voice channel. Resume explicitly with `/resume`,
-empty `/play`, or the dashboard. Checkpoints occur every 15 seconds; an abrupt
-kill can lose the latest few seconds. The 10-minute paused timeout is checked
-every 30 seconds. Timers use a wall-clock deadline so they survive restart;
-playback position and continuous pause duration use monotonic time.
+Stop, clean shutdown and automatic exits for empty channels, inactivity or
+10 minutes on pause clear the playback queue. A process crash leaves a checkpoint
+valid for 10 minutes from the last live save. Checkpoints run every 15 seconds.
+Restart does not autojoin voice. Playback position and continuous pause duration
+use monotonic time.
 
 One bot account serves multiple guilds. Each guild has one player, one queue and
 at most one voice connection. The server ID is the stable session/control key;
 the voice channel is only its current or last location. `/join` and administrator
 moves keep the current track, queue, position, volume, repeat mode and panel.
 Other playback commands require the member to share the bot's voice channel.
-When disconnected, `/resume` can continue the server queue in any voice channel.
+During the recovery window, `/resume` can continue the queue in any voice channel.
 Command moves and voice events share the guild connection lock. Voice recovery
 blocks new connection attempts throughout that guild until recovery finishes.
 
-Legacy `<guild>/<voice>.json` queues merge on first restore: the latest snapshot
-supplies settings, location and the first tracks; other channel tracks append
-with duplicates removed. Original files remain as backups. A server snapshot
-takes precedence thereafter, including an empty snapshot after Stop, so old
-queues cannot reappear. Migration retains existing tracks even if their combined
-count exceeds the current enqueue limit; new additions still respect that limit.
-If an update rolls back and the older bot writes newer channel snapshots, the
-next upgrade remigrates those snapshots instead of using the earlier server copy.
+Snapshots without a valid `recovery_until` deadline are ignored because older
+versions also saved queues on normal exits. Saving a disconnected queue or
+restarting the bot never extends its original deadline.
 
 A voice leave event can be part of discord.py's reconnect flow. Allow the SDK
 60 seconds to recover before retiring the session, freeze its playback position,
 and retain the current track if the old audio callback arrives during recovery.
-The application does not force-rejoin a kicked bot. If recovery fails, save the
-queue for explicit `/resume`; Stop and shutdown cancel the pending recovery.
+The application does not force-rejoin a kicked bot. If SDK recovery fails,
+the bot must rejoin within 10 minutes of the initial loss through `/join`,
+`/resume`, empty `/play` or dashboard Resume. The 60 seconds count toward that limit.
 Unchanged player panels are not edited on every checkpoint; explicit `/now`
 still checks the message so a deleted panel can be recreated.
 

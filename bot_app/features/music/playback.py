@@ -86,13 +86,13 @@ class PlaybackOperations:
         async with lock:
             if self.closing or session.stopped or self.sessions.get(self._channel_key(channel)) is not session:
                 return None
+            self._cleanup_dead_vc(session)
             if session.voice_recovery_task and not session.voice_recovery_task.done():
                 await ctx.send("Voice is reconnecting. Please retry in a moment.")
                 return None
             if session.retiring:
                 await ctx.send("Disconnecting from voice. Please retry in a moment.")
                 return None
-            self._cleanup_dead_vc(session)
             me = getattr(ctx.guild, "me", None)
             if me:
                 permissions = channel.permissions_for(me)
@@ -126,6 +126,8 @@ class PlaybackOperations:
                     await session.vc.disconnect(force=True)
                 session.vc = None
                 return None
+            if session.restored:
+                self._finish_rejoin(session)
             if session.channel_id != channel.id:
                 session.empty_since = None
                 session.idle_since = None
@@ -181,6 +183,8 @@ class PlaybackOperations:
         if playback_id is not None and playback_id != session.playback_id:
             return
         active = self.sessions.get(channel_id) is session and not session.stopped and session.generation == generation
+        if active and session.current_song is song:
+            self._cleanup_dead_vc(session)
         if active and session.current_song is song and session.voice_recovery_task and not session.voice_recovery_task.done():
             logger.debug("Audio callback deferred during voice recovery: %s", song.title,
                 exc_info=(type(error), error, error.__traceback__) if error else None)

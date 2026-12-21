@@ -1,6 +1,6 @@
 # Discord Music Bot
 
-Stable Release: **v1.3.0**. `main` retains feature-first architecture and branch/commit
+Stable Release: **v1.3.1**. `main` retains feature-first architecture and branch/commit
 updates. v1.4.0 is retained as an **abandoned / 废案** prerelease. Optional 海洋 voice
 control and `playskip` live on [`codex/haiyang-voice`](https://github.com/Beeweijie/Discord-Music-Bot/tree/codex/haiyang-voice).
 Bot chat and related AI features have been removed. See [releases and source updates](docs/releases.md).
@@ -22,7 +22,7 @@ Advanced options: `install.bat -NoConfigure` installs dependencies so you can co
 
 The bot owner can run **`!update`** to install the latest stable GitHub Release and restart automatically. You can also use `!update https://github.com/Beeweijie/Discord-Music-Bot`. The URL must match the trusted repository configured with `UPDATE_GITHUB_URL` in `.env`; the default is this repository. Server administrators who do not own the bot cannot update it.
 
-The bot stays online while it downloads the ZIP, verifies its SHA-256 checksum and manifest, and installs dependencies into a separate environment. It then saves queues, briefly disconnects, replaces application files, and restarts. `.env`, all existing `config/` files, music assets, user data, logs, and the original environment are preserved. Use `/resume` after restarting to continue a saved queue. New code and its environment are restored to the previous version if configuration checks or Discord startup fail.
+The bot stays online while it downloads the ZIP, verifies its SHA-256 checksum and manifest, and installs dependencies into a separate environment. It then clears playback queues, disconnects, replaces application files, and restarts. `.env`, all existing `config/` files, music assets, personal libraries, logs, and the original environment are preserved. New code and its environment are restored to the previous version if configuration checks or Discord startup fail.
 
 Run through `start.bat`, the tray, or `python main.py` so the restart supervisor is active. Install v1.1.1 or newer once using the manual instructions above; after that, use `!update`. Versions before v1.1.0 lack the command, and v1.1.0 needs the v1.1.1 download-header fix. Public releases must contain both the Windows ZIP and SHA-256 assets. Private repositories, prereleases and downgrades are not supported. If an update fails, check `logs/update.log` and `runtime/updates/<job-id>/`. Backups are kept there for manual recovery; keep this folder while an update is in progress. Restart the normal launcher to recover an interrupted installation.
 
@@ -32,7 +32,7 @@ Use `/playtop input:song name or URL` or `!playtop song name or URL` to add musi
 
 The default playlist import limit and waiting queue capacity are both 1000 tracks. Each server can adjust these limits in the dashboard.
 
-Each server has one player and one shared queue. `/join` moves the bot to your voice channel while keeping the current track, queue, playback position, volume and pause state. Moving the bot in Discord keeps the same player too. Other playback controls require you to share the bot's voice channel. When disconnected, `/resume` can restore the server queue in any voice channel.
+Each server has one player and one shared queue. `/join` moves the bot to your voice channel while keeping the current track, queue, playback position, volume and pause state. Moving the bot in Discord keeps the same player too. Other playback controls require you to share the bot's voice channel. Normal exits clear playback queues, including automatic exits from empty channels.
 
 The local dashboard is available at `http://127.0.0.1:8766/`. Controls, command descriptions and operation messages are in English. Welcome messages may remain in Chinese.
 
@@ -41,8 +41,8 @@ The local dashboard is available at `http://127.0.0.1:8766/`. Controls, command 
 - **Queue:** `/queue page:2` or the Previous / Next buttons. The web dashboard supports search, pages, Play next, Remove, Shuffle, Fair queue and Remove duplicates. Stale web queue positions are rejected instead of changing the wrong track.
 - **Your library:** `/favorite`, `/favorites`, `/unfavorite index:1`. `/playlist_save name:Chill` saves the current track plus queue; `/playlist_load name:Chill` appends it. `/playlist_load name:favorites` plays favorites. `/playlists` lists saved playlists; `/playlist_delete` removes one. Names autocomplete in Discord. Personal libraries are isolated by server and user and survive restarts.
 - **Fair queue:** `/fair` takes turns by requester while preserving each person's order. `/dedupe` removes duplicate waiting tracks. `/nextup index:3` moves track 3 to the front. `/surprise` picks a random next track without interrupting the current song.
-- **Sleep:** `/sleep minutes:30` pauses after 30 minutes and keeps the queue. `/sleep minutes:0` cancels the timer. Timers are checked every 15 seconds and persist across restarts.
-- **Paused for 10 minutes:** disconnect automatically and save the current position and queue. The check runs every 30 seconds. `/resume` reconnects in your current voice channel; the dashboard resumes in the last voice channel when someone is there. Empty-channel timeout can disconnect earlier.
+- **Sleep:** `/sleep minutes:30` pauses after 30 minutes. `/sleep minutes:0` cancels the timer. Timers are checked every 15 seconds.
+- **Paused for 10 minutes:** the bot disconnects and clears the queue. The check runs every 30 seconds. Empty-channel timeout can disconnect earlier.
 - **History:** `/history page:1` shows the latest 100 completed/skipped tracks in this session. The web dashboard shows the latest 20. History survives restart and automatic disconnection; explicit `/stop` clears the session.
 - **Playback fixes:** volume changes apply immediately. Skip bypasses track repeat. `/replay` restarts without adding queue duplicates. `/seek +30` and `/seek -15` move relative to the current position.
 
@@ -117,8 +117,8 @@ Settings are saved per server in `config/guilds/<guild-id>/welcome.json` and app
 ### Playback recovery and Discord player
 
 - HTTP 403 download failures trigger a fresh page lookup and up to two additional attempts, with another audio format on the final attempt. Persistent failures skip the track.
-- The server queue, current track, volume, repeat mode and position are stored in `data/queues/<guild-id>/queue.json`. Changes are saved immediately; playback position is checkpointed every 15 seconds. Restart does not automatically join voice. Use `/resume` or an empty `/play` in any voice channel to continue. A new queue's empty `/play` uses the server's default playlist.
-- v1.3.0 merges older per-channel snapshots into one server queue, retaining the original files as backups. Back up `data/` before upgrading. See the [v1.3.0 upgrade notes](docs/release-notes/v1.3.0.md) for migration and API changes.
+- After unexpected voice loss the bot tries to reconnect for 60 seconds. If that fails, use `/join`, `/resume`, or an empty `/play` to rejoin within 10 minutes of the original disconnect. After expiry, an empty `/play` uses the server's default playlist.
+- For process crashes the 10 minutes start at the last live checkpoint in `data/queues/<guild-id>/queue.json`. The bot does not join voice automatically on startup. Clean shutdown clears the queue. Older snapshots without a recovery deadline are ignored.
 - `/stop` clears the server queue and disconnects; `/clear` only clears waiting tracks. An abrupt interruption may lose approximately 15 seconds of playback progress.
 - One Discord message updates the current track, cover, next track and controls. Temporary network failures preserve the message and retry; deleted messages are recreated. The cover changes with each track. The Discord player does not display playback progress.
 

@@ -22,7 +22,7 @@ def register(bot):
             if ticket is None:
                 await ctx.send(f"Already up to date ({bot.updates.backend.current_label()}).")
                 return
-            await ctx.send(f"Prepared {ticket.get('label',ticket['version'])}. Saving queues and restarting; this briefly interrupts playback. AI databases will be backed up; local settings and data are preserved.")
+            await ctx.send(f"Prepared {ticket.get('label',ticket['version'])}. Restarting clears playback queues. AI databases will be backed up. Settings, favorites and personal playlists are preserved.")
             bot.updates.activate(ticket, ctx.channel.id)
             bot.update_requested = True
             await bot.close()

@@ -100,7 +100,7 @@ function renderMusic() {
   $("music-channel").textContent = (s.is_connected || s.reconnecting ? "Voice channel: " : "Last voice channel: ") + (s.channel_name || "None");
   $("track-title").textContent = s.current_song || (s.restored ? "Saved queue, ready to resume" : "Waiting for a track");
   $("track-meta").textContent = s.reconnecting ? "Reconnecting to voice. Your queue is kept." : s.restored ?
-    "Use /resume in any voice channel, or click Resume to use the last voice channel." :
+    "Within 10 minutes of disconnecting, use /resume in voice or click Resume for the last channel." :
     (s.requester ? "Requested by:"+s.requester+" · " : "") + (s.is_paused ? "Paused" : s.is_playing ? "Playing" : "Idle");
   if (!$("volume-form").dataset.dirty) {$("volume").value = s.volume ?? 40; $("volume-value").textContent = $("volume").value + "%";}
   if (!$("loop-form").dataset.dirty) $("loop").value = s.loop_mode || "off";

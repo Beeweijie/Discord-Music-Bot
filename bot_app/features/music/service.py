@@ -52,8 +52,6 @@ class PlaybackService(RecoveryOperations, SessionsOperations, PlaybackOperations
     async def close(self):
         if self.closing:
             return
-        for session in self.sessions.values():
-            self._persist_session(session)
         self.closing = True
         self.checkpoint_task.cancel()
         self.media.close()
@@ -76,6 +74,7 @@ class PlaybackService(RecoveryOperations, SessionsOperations, PlaybackOperations
         if self.closing:
             raise ValueError("The bot is shutting down.")
         command = validate_control(command)
+        self._expire_saved_queue(command["session_id"])
         session = self.sessions.get(command["session_id"])
         if session is None:
             raise ValueError("This session has ended. Refresh the dashboard.")
